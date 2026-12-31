@@ -27,10 +27,15 @@ func accessToken() -> String? {
 }
 
 enum Provider: String, CaseIterable {
-    case claude = "Claude", codex = "Codex"
+    case claude = "Claude", codex = "Codex", antigravity = "Antigravity"
 
     var icon: NSImage? {
-        let name = self == .claude ? "claude" : "openai"
+        let name: String
+        switch self {
+        case .claude: name = "claude"
+        case .codex: name = "openai"
+        case .antigravity: name = "antigravity"
+        }
         guard let url = Bundle.main.url(forResource: name, withExtension: "svg"),
               let image = NSImage(contentsOf: url) else { return nil }
         image.size = NSSize(width: 18, height: 18)
@@ -38,12 +43,27 @@ enum Provider: String, CaseIterable {
         image.isTemplate = true
         return image
     }
+
+    var loginCommand: String {
+        switch self {
+        case .claude: return "claude auth login"
+        case .codex: return "codex login"
+        case .antigravity: return "agy login"
+        }
+    }
 }
 
 func codexExecutable() -> String? {
     let paths = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
         + ["/opt/homebrew/bin", "/usr/local/bin", "/Applications/Codex.app/Contents/Resources"]
     return paths.map { $0 + "/codex" }.first { FileManager.default.isExecutableFile(atPath: $0) }
+}
+
+func antigravityExecutable() -> String? {
+    let home = FileManager.default.homeDirectoryForCurrentUser.path
+    let paths = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
+        + ["\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"]
+    return paths.map { $0 + "/agy" }.first { FileManager.default.isExecutableFile(atPath: $0) }
 }
 
 struct UsageWindow {
@@ -115,6 +135,69 @@ func codexUsage() throws -> [UsageWindow] {
         return UsageWindow(title: title, percent: min(100, max(0, Int(percent))), reset: reset)
     }
     guard !windows.isEmpty else { throw UsageError(message: "No Codex usage windows available") }
+    return windows
+}
+
+func antigravityUsage() throws -> [UsageWindow] {
+    guard let executable = antigravityExecutable() else {
+        throw UsageError(message: "Install Antigravity CLI (agy), then choose Connect Antigravity")
+    }
+    let process = Process(), output = Pipe(), errPipe = Pipe()
+    process.executableURL = URL(fileURLWithPath: executable)
+    process.arguments = ["usage", "--json"]
+    process.standardOutput = output
+    process.standardError = errPipe
+    try process.run()
+    let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
+    DispatchQueue.global().asyncAfter(deadline: .now() + 30, execute: timeout)
+    let data = output.fileHandleForReading.readDataToEndOfFile()
+    let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    timeout.cancel()
+    guard process.terminationStatus == 0 else {
+        let msg = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        throw UsageError(message: msg.isEmpty ? "Antigravity unavailable — try Refresh or Connect Antigravity" : msg)
+    }
+    guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let command = json["command"] as? [String: Any],
+          let payload = command["data"] as? [String: Any],
+          let groups = payload["groups"] as? [[String: Any]] else {
+        throw UsageError(message: "Invalid Antigravity usage response")
+    }
+    func groupPrefix(_ name: String) -> String {
+        if name.localizedCaseInsensitiveContains("gemini") { return "Gemini" }
+        if name.localizedCaseInsensitiveContains("claude") && name.localizedCaseInsensitiveContains("gpt") { return "Claude/GPT" }
+        return name
+    }
+    func windowLabel(_ raw: String, fallback: String) -> String {
+        switch raw.lowercased() {
+        case "5h": return "5-hour"
+        case "weekly": return "Weekly"
+        default: return raw.isEmpty ? fallback : raw.capitalized
+        }
+    }
+    let singleGroup = groups.count == 1
+    var windows: [UsageWindow] = []
+    for group in groups {
+        let prefix = singleGroup ? "" : groupPrefix(group["name"] as? String ?? "")
+        let buckets = group["buckets"] as? [[String: Any]] ?? []
+        let sorted = buckets.sorted { a, b in
+            let wa = (a["window"] as? String ?? "").lowercased()
+            let wb = (b["window"] as? String ?? "").lowercased()
+            if wa == "5h" && wb != "5h" { return true }
+            if wb == "5h" && wa != "5h" { return false }
+            return false
+        }
+        for bucket in sorted {
+            guard let remaining = bucket["remaining_fraction"] as? Double else { continue }
+            let percent = min(100, max(0, Int(((1.0 - remaining) * 100.0).rounded())))
+            let label = windowLabel(bucket["window"] as? String ?? "", fallback: bucket["name"] as? String ?? "Usage")
+            let title = prefix.isEmpty ? label : "\(prefix) \(label)"
+            let reset = parseDate(bucket["reset_time"] as? String)
+            windows.append(UsageWindow(title: title, percent: percent, reset: reset))
+        }
+    }
+    guard !windows.isEmpty else { throw UsageError(message: "No Antigravity usage windows available") }
     return windows
 }
 
@@ -216,8 +299,8 @@ final class GaugeView: NSView {
 
 final class Controller: NSObject {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    let fiveHour = GaugeView(frame: NSRect(x: 10, y: 0, width: 150, height: 160))
-    let weekly = GaugeView(frame: NSRect(x: 160, y: 0, width: 150, height: 160))
+    let gaugeContainer = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 166))
+    let gaugeViews = (0..<4).map { _ in GaugeView(frame: NSRect(x: 0, y: 0, width: 150, height: 160)) }
     let updated = NSMenuItem(title: "", action: nil, keyEquivalent: "")
 
     var provider = Provider(rawValue: UserDefaults.standard.string(forKey: "provider") ?? "") ?? .claude
@@ -228,13 +311,13 @@ final class Controller: NSObject {
         super.init()
         item.button?.title = "…"
         item.button?.toolTip = "5-hour · Weekly usage"
-        fiveHour.title = "5-hour"
-        weekly.title = "Weekly"
-        let gauges = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 166))
-        gauges.addSubview(fiveHour)
-        gauges.addSubview(weekly)
+        for gauge in gaugeViews {
+            gauge.isHidden = true
+            gaugeContainer.addSubview(gauge)
+        }
+        layoutGauges(count: 2)
         let gaugeItem = NSMenuItem()
-        gaugeItem.view = gauges
+        gaugeItem.view = gaugeContainer
         let menu = NSMenu()
         for provider in Provider.allCases {
             let choice = NSMenuItem(title: provider.rawValue, action: #selector(selectProvider(_:)), keyEquivalent: "")
@@ -260,6 +343,23 @@ final class Controller: NSObject {
         Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in self?.refresh() }
     }
 
+    func layoutGauges(count: Int) {
+        let clamped = max(1, min(gaugeViews.count, count))
+        let rows = clamped > 2 ? 2 : 1
+        let rowHeight: CGFloat = 160
+        let rowGap: CGFloat = 8
+        let totalHeight = CGFloat(rows) * rowHeight + CGFloat(rows - 1) * rowGap + 6
+        gaugeContainer.frame = NSRect(x: 0, y: 0, width: 320, height: totalHeight)
+        for (index, gauge) in gaugeViews.enumerated() {
+            let col = index % 2
+            let row = index / 2
+            let x: CGFloat = col == 0 ? 10 : 160
+            let y: CGFloat = totalHeight - 6 - CGFloat(row + 1) * rowHeight - CGFloat(row) * rowGap
+            gauge.frame = NSRect(x: x, y: y, width: 150, height: rowHeight)
+            gauge.isHidden = index >= clamped
+        }
+    }
+
     @objc func selectProvider(_ sender: NSMenuItem) {
         guard let name = sender.representedObject as? String, let selected = Provider(rawValue: name) else { return }
         provider = selected
@@ -269,10 +369,16 @@ final class Controller: NSObject {
 
     @objc func connectProvider(_ sender: NSMenuItem) {
         selectProvider(sender)
-        let command = provider == .codex ? "codex login" : "claude auth login"
+        let command = provider.loginCommand
         let alert = NSAlert()
         alert.messageText = "Connect \(provider.rawValue)"
-        alert.informativeText = "Run ‘\(command)’ in Terminal to sign in, then choose Refresh. Existing CLI logins are connected automatically. Codex usage requires a ChatGPT account."
+        var details = "Run ‘\(command)’ in Terminal to sign in, then choose Refresh. Existing CLI logins are connected automatically."
+        if provider == .codex {
+            details += " Codex usage requires a ChatGPT account."
+        } else if provider == .antigravity {
+            details += " Requires the Antigravity CLI (agy)."
+        }
+        alert.informativeText = details
         alert.addButton(withTitle: "Copy login command")
         alert.addButton(withTitle: "Close")
         if alert.runModal() == .alertFirstButtonReturn {
@@ -292,11 +398,10 @@ final class Controller: NSObject {
         item.button?.attributedTitle = NSAttributedString(string: " …")
         item.button?.toolTip = "\(selected.rawValue) usage"
         updated.title = "Connecting to \(selected.rawValue)…"
-        fiveHour.isHidden = true
-        weekly.isHidden = true
+        gaugeViews.forEach { $0.isHidden = true }
         DispatchQueue.global(qos: .utility).async {
-            if selected == .codex {
-                let result = Result { try codexUsage() }
+            if selected == .codex || selected == .antigravity {
+                let result = Result { try selected == .codex ? codexUsage() : antigravityUsage() }
                 DispatchQueue.main.async {
                     guard self.requestID == id else { return }
                     switch result {
@@ -338,7 +443,7 @@ final class Controller: NSObject {
     func show(_ windows: [UsageWindow]) {
         let title = NSMutableAttributedString(string: " ", attributes: [
             .font: NSFont.menuBarFont(ofSize: 0), .foregroundColor: NSColor.labelColor])
-        for window in windows {
+        for window in windows.prefix(2) {
             let icon = NSTextAttachment()
             icon.image = miniGauge(window.percent)
             icon.bounds = NSRect(x: 0, y: -3, width: 16, height: 16)
@@ -347,8 +452,8 @@ final class Controller: NSObject {
                 .font: NSFont.menuBarFont(ofSize: 0), .foregroundColor: NSColor.labelColor]))
         }
         item.button?.attributedTitle = title
-        for (index, gauge) in [fiveHour, weekly].enumerated() {
-            gauge.isHidden = index >= windows.count
+        layoutGauges(count: windows.count)
+        for (index, gauge) in gaugeViews.enumerated() {
             guard index < windows.count else { continue }
             let window = windows[index]
             (gauge.title, gauge.percent, gauge.subtitle) = (window.title, window.percent, resetText(window.reset))
@@ -359,8 +464,8 @@ final class Controller: NSObject {
 
     func show(error: String) {
         item.button?.attributedTitle = NSAttributedString(string: " ⚠︎")
-        fiveHour.isHidden = true
-        weekly.isHidden = true
+        layoutGauges(count: 2)
+        gaugeViews.forEach { $0.isHidden = true }
         updated.title = error
     }
 }

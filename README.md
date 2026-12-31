@@ -2,9 +2,9 @@
 
 <img width="340" alt="ClaudeBar menu showing the provider selector, OpenAI logo, and Codex 5-hour and weekly usage gauges" src="docs/images/claudebar.png" />
 
-A tiny macOS menu-bar app that shows **Claude or Codex** usage limits. Select a provider in the menu; its logo (Claude starburst or OpenAI Blossom for Codex) and usage gauges appear in the menu bar. Your selection is remembered across launches.
+A tiny macOS menu-bar app that shows **Claude, Codex, or Antigravity** usage limits. Select a provider in the menu; its logo (Claude starburst, OpenAI Blossom for Codex, or Antigravity mark) and usage gauges appear in the menu bar. Your selection is remembered across launches.
 
-The menu bar shows usage gauges with percentages used. Claude shows 5-hour and weekly windows; Codex shows the windows available for your account. Click it to see larger dials with reset times, a last-updated time, and Refresh / Quit items. Gauges turn green below 50%, orange below 80%, and red at 80% and above.
+The menu bar shows usage gauges with percentages used. Claude shows 5-hour and weekly windows; Codex shows the windows available for your account; Antigravity shows Gemini 5-hour and weekly windows in the menu bar and all model-group windows (Gemini and Claude/GPT) in the dropdown. Click it to see larger dials with reset times, a last-updated time, and Refresh / Quit items. Gauges turn green below 50%, orange below 80%, and red at 80% and above.
 
 ## Requirements
 
@@ -12,8 +12,9 @@ The menu bar shows usage gauges with percentages used. Claude shows 5-hour and w
 - Xcode command line tools (`xcode-select --install`) when building from source
 - For Claude: [Claude Code](https://claude.com/claude-code), logged in with a Claude account
 - For Codex: Codex CLI installed and logged in with a ChatGPT account (`codex login`). API-key logins do not provide ChatGPT usage limits.
+- For Antigravity: [Antigravity CLI](https://antigravity.google) (`agy`) installed and logged in (`agy login`).
 
-Choose **Connect Claude…** or **Connect Codex…** to copy the login command. Run it in Terminal, then choose **Refresh**. Existing CLI logins are reused automatically. Both providers can remain signed in; selecting one changes the displayed usage.
+Choose **Connect Claude…**, **Connect Codex…**, or **Connect Antigravity…** to copy the login command. Run it in Terminal, then choose **Refresh**. Existing CLI logins are reused automatically. All providers can remain signed in; selecting one changes the displayed usage.
 
 ## Download
 
@@ -41,9 +42,10 @@ To publish a release, update `VERSION` and `RELEASE_NOTES.md`, commit the change
 - **Auth:** reuses Claude Code's OAuth token. It reads `~/.claude/.credentials.json` if that file exists, otherwise the `Claude Code-credentials` item in the macOS Keychain (macOS may ask you to allow access the first time).
 - **Data:** calls `https://api.anthropic.com/api/oauth/usage` and reads `five_hour` and `seven_day` utilization and reset times.
 - **Codex:** uses the documented [Codex app-server](https://developers.openai.com/codex/app-server) `account/rateLimits/read` method over a local process. Codex handles authentication and token refresh. The app looks for `codex` on PATH, in Homebrew locations, and inside `/Applications/Codex.app`.
+- **Antigravity:** runs `agy usage --json` via the local Antigravity CLI and converts `remaining_fraction` values into percent used across each reported model group. The app looks for `agy` on PATH, in `~/.local/bin`, and in Homebrew locations.
 - **Refresh:** every 5 minutes, or on demand with **Refresh** (⌘R).
 
-The Claude token is sent only to `api.anthropic.com`. Codex credentials are managed by the local Codex process; ClaudeBar does not read or store them.
+The Claude token is sent only to `api.anthropic.com`. Codex and Antigravity credentials are managed by their local CLI processes; ClaudeBar does not read or store them.
 
 ## Troubleshooting
 

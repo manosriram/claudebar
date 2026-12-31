@@ -8,7 +8,7 @@ build_version=$(cat VERSION)
 minimum_macos=13.0
 case "$build_arch" in arm64|x86_64) ;; *) echo "Unsupported architecture: $build_arch" >&2; exit 1 ;; esac
 mkdir -p "$app_bundle/Contents/MacOS" "$app_bundle/Contents/Resources"
-cp Assets/claude.svg Assets/openai.svg Assets/AppIcon.icns "$app_bundle/Contents/Resources/"
+cp Assets/claude.svg Assets/openai.svg Assets/antigravity.svg Assets/AppIcon.icns "$app_bundle/Contents/Resources/"
 swiftc -O -target "$build_arch-apple-macos$minimum_macos" ClaudeBar.swift -o "$app_bundle/Contents/MacOS/ClaudeBar"
 cat > "$app_bundle/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
